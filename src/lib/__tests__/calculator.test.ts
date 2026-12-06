@@ -81,17 +81,95 @@ describe("calculateBreakdowns", () => {
     expect(breakdowns[1].subtotalCents).toBe(500);
   });
 
-  it("gives remainder to last person on odd splits", () => {
+  it("gives the spare cents of an odd split to different people", () => {
     const items = [makeItem("pizza", 1001, ["a", "b", "c"])];
     const people = [makePerson("a"), makePerson("b"), makePerson("c")];
 
     const breakdowns = calculateBreakdowns(items, people, [], noTip);
 
-    expect(breakdowns[0].subtotalCents).toBe(333);
-    expect(breakdowns[1].subtotalCents).toBe(333);
-    expect(breakdowns[2].subtotalCents).toBe(335);
-    const total = breakdowns.reduce((s, b) => s + b.subtotalCents, 0);
-    expect(total).toBe(1001);
+    expect(breakdowns.map((b) => b.subtotalCents)).toEqual([334, 334, 333]);
+  });
+
+  it("keeps every share of an even split within a cent of the others", () => {
+    const ids = ["a", "b", "c", "d", "e", "f", "g"];
+    const items = [makeItem("platter", 10000, ids)];
+    const people = ids.map((id) => makePerson(id));
+
+    const shares = calculateBreakdowns(items, people, [], noTip).map(
+      (b) => b.subtotalCents
+    );
+
+    expect(Math.max(...shares) - Math.min(...shares)).toBeLessThanOrEqual(1);
+    expect(shares.reduce((a, b) => a + b, 0)).toBe(10000);
+  });
+
+  it("does not hand the same person every spare cent across items", () => {
+    // Three 100-cent items split three ways each leave one spare cent; each
+    // should land on a different person rather than piling up on one.
+    const ids = ["a", "b", "c"];
+    const items = [
+      makeItem("x", 100, ids),
+      makeItem("y", 100, ids),
+      makeItem("z", 100, ids),
+    ];
+    const people = ids.map((id) => makePerson(id));
+
+    const shares = calculateBreakdowns(items, people, [], noTip).map(
+      (b) => b.subtotalCents
+    );
+
+    expect(shares).toEqual([100, 100, 100]);
+  });
+
+  it("keeps a large party's totals within a cent of their exact share", () => {
+    // 12 people with equal orders, plus a shared item, tax and tip: rounding
+    // must not collect on one person.
+    const ids = Array.from({ length: 12 }, (_, i) => `p${i}`);
+    const items = [
+      ...ids.map((id) => makeItem(`main-${id}`, 1049, [id])),
+      makeItem("pitcher", 2604, ids),
+    ];
+    const people = ids.map((id) => makePerson(id));
+    const charges = [charge("tax", "Tax", 1387)];
+    const tip: Tip = { cents: 2266, isPercent: false, percent: 0 };
+
+    const breakdowns = calculateBreakdowns(items, people, charges, tip);
+    const tips = breakdowns.map((b) => b.tipShareCents);
+    expect(Math.max(...tips) - Math.min(...tips)).toBeLessThanOrEqual(1);
+    const totals = breakdowns.map((b) => b.totalCents);
+    const grand = totals.reduce((a, b) => a + b, 0);
+
+    expect(Math.max(...totals) - Math.min(...totals)).toBeLessThanOrEqual(1);
+    for (const t of totals) {
+      expect(Math.abs(t - grand / 12)).toBeLessThan(1);
+    }
+  });
+
+  it("never gives a negative charge share to someone who ordered little", () => {
+    const ids = Array.from({ length: 11 }, (_, i) => `p${i}`);
+    const items = [
+      ...ids.map((id) => makeItem(`main-${id}`, 1003, [id])),
+      makeItem("gum", 5, ["small"]),
+    ];
+    const people = [...ids, "small"].map((id) => makePerson(id));
+    const charges = [charge("tax", "Tax", 1000)];
+
+    const breakdowns = calculateBreakdowns(items, people, charges, noTip);
+    const small = breakdowns[breakdowns.length - 1];
+
+    expect(small.chargeShares[0].shareCents).toBeGreaterThanOrEqual(0);
+    const summed = breakdowns.reduce((s, b) => s + b.chargeShares[0].shareCents, 0);
+    expect(summed).toBe(1000);
+  });
+
+  it("gives no charge share to someone with nothing assigned", () => {
+    const items = [makeItem("a", 1001, ["p1", "p2", "p3"])];
+    const people = [makePerson("p1"), makePerson("p2"), makePerson("p3"), makePerson("idle")];
+    const charges = [charge("tax", "Tax", 97)];
+
+    const breakdowns = calculateBreakdowns(items, people, charges, noTip);
+
+    expect(breakdowns[3].totalCents).toBe(0);
   });
 
   it("distributes a charge proportionally to subtotals", () => {
